@@ -305,14 +305,27 @@ function handleHeard(text, wakeMode){
 let koVoice = null;
 function pickVoice(){ koVoice = speechSynthesis.getVoices().find(v => v.lang.startsWith("ko")) || null; }
 speechSynthesis.onvoiceschanged = pickVoice; pickVoice();
+// 아이폰은 사용자가 화면을 누른 순간에 한 번 소리를 내야 그 뒤에도 말할 수 있다
+let speechUnlocked = false;
+function unlockSpeech(){
+  if (speechUnlocked) return;
+  const u = new SpeechSynthesisUtterance(" "); u.volume = 0; u.lang = "ko-KR";
+  speechSynthesis.speak(u); speechUnlocked = true;
+}
 function say(text){
   return new Promise(resolve => {
     stopListening();
+    if (!koVoice) pickVoice();
     const u = new SpeechSynthesisUtterance(text);
     u.lang = "ko-KR"; if (koVoice) u.voice = koVoice; u.rate = 1.05; u.pitch = 1.1;
+    let done = false;
+    const finish = () => { if (done) return; done = true; speaking = false; resolve(); if (alwaysListen) setTimeout(startListening, 400); };
     u.onstart = () => { speaking = true; };
-    u.onend = u.onerror = () => { speaking = false; resolve(); if (alwaysListen) setTimeout(startListening, 400); };
-    speechSynthesis.cancel(); speechSynthesis.speak(u);
+    u.onend = u.onerror = finish;
+    setTimeout(finish, 2000 + text.length * 250);       // 끝 신호가 안 와도 멈추지 않게
+    // 아이폰에서 cancel 직후 바로 speak 하면 소리가 씹히는 문제가 있어 필요할 때만 멈추고 잠깐 기다린다
+    if (speechSynthesis.speaking || speechSynthesis.pending){ speechSynthesis.cancel(); setTimeout(() => speechSynthesis.speak(u), 120); }
+    else speechSynthesis.speak(u);
   });
 }
 
@@ -486,16 +499,16 @@ async function replyClaude(text){
 let hideTimer;
 function showBar(){ $("bar").classList.remove("hide"); clearTimeout(hideTimer); hideTimer = setTimeout(() => { if (document.activeElement !== $("txt")) $("bar").classList.add("hide"); }, 12000); }
 $("ask").addEventListener("submit", e => {
-  e.preventDefault();
+  e.preventDefault(); unlockSpeech();
   const t = $("txt").value.trim(); if (!t) return;
   $("txt").value = ""; $("txt").blur(); askClaude(t);
 });
 $("txt").addEventListener("focus", () => clearTimeout(hideTimer));
 $("txt").addEventListener("blur", showBar);
-cv.addEventListener("click", () => { showBar(); });
+cv.addEventListener("click", () => { unlockSpeech(); showBar(); });
 $("btnSettings").onclick = openSettings;
 $("btnBle").onclick = connectBle;
-$("btnTalk").onclick = () => { alwaysListen = false; $("btnAlways").classList.remove("on"); stopListening(); setExpr("listening", 6000); startListening(); };
+$("btnTalk").onclick = () => { unlockSpeech(); alwaysListen = false; $("btnAlways").classList.remove("on"); stopListening(); setExpr("listening", 6000); startListening(); };
 $("btnAlways").onclick = () => {
   alwaysListen = !alwaysListen; $("btnAlways").classList.toggle("on", alwaysListen);
   stopListening(); if (alwaysListen){ setCaption(`"${cfg.name}아" 하고 불러 주세요.`); startListening(); }
@@ -513,7 +526,7 @@ if (!navigator.bluetooth) $("btnBle").style.display = "none";
 document.addEventListener("visibilitychange", async () => { if (!document.hidden){ try { await navigator.wakeLock.request("screen"); } catch {} } });
 showBar();
 if (!cfg.key && !cfg.gkey) setCaption("화면을 누르고 설정에서 API 키를 먼저 넣어 주세요.");
-setStatus("준비됨 (버전 2)");
+setStatus("준비됨 (버전 3)");
 // 예상 못 한 오류도 화면에 보이게
 addEventListener("error", e => setCaption("오류: " + (e.message || e)));
 addEventListener("unhandledrejection", e => setCaption("오류: " + (e.reason?.message || e.reason)));
