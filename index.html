@@ -1,0 +1,491 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<meta name="theme-color" content="#000000">
+<title>DeskBot</title>
+<style>
+  html,body{margin:0;height:100%;background:#000;overflow:hidden;font-family:system-ui,sans-serif;color:#e8f6ff}
+  canvas#face{position:fixed;inset:0;width:100vw;height:100vh;display:block}
+  video{position:fixed;left:0;top:0;width:2px;height:2px;opacity:0;pointer-events:none}
+  #caption{position:fixed;left:0;right:0;top:10px;text-align:center;font-size:17px;line-height:1.4;padding:0 18px;opacity:.85;pointer-events:none}
+  #status{position:fixed;left:10px;top:10px;font-size:12px;opacity:.55;pointer-events:none}
+  #bar{position:fixed;left:0;right:0;bottom:0;display:flex;flex-wrap:wrap;gap:8px;padding:10px;background:rgba(10,20,30,.75);transition:opacity .6s}
+  #bar.hide{opacity:0;pointer-events:none}
+  button{font-size:15px;padding:10px 14px;border-radius:10px;border:0;background:#1d3346;color:#e8f6ff}
+  button.on{background:#1f6f8b}
+  dialog{background:#0d1a24;color:#e8f6ff;border:1px solid #2a4a60;border-radius:12px;max-width:520px;width:92vw}
+  dialog label{display:block;margin:10px 0 4px;font-size:14px}
+  dialog input,dialog select{width:100%;box-sizing:border-box;padding:8px;border-radius:8px;border:1px solid #2a4a60;background:#061018;color:#e8f6ff;font-size:15px}
+  dialog .row{display:flex;gap:10px;align-items:center;margin-top:8px}
+  dialog .row input{width:auto}
+  .hint{font-size:12px;opacity:.65}
+</style>
+</head>
+<body>
+<canvas id="face"></canvas>
+<video id="cam" autoplay playsinline muted></video>
+<div id="status">준비 중</div>
+<div id="caption"></div>
+<div id="bar">
+  <button id="btnStart">시작</button>
+  <button id="btnBle">목 연결</button>
+  <button id="btnTalk">말하기</button>
+  <button id="btnAlways">항상 듣기</button>
+  <button id="btnSettings">설정</button>
+</div>
+
+<dialog id="dlg">
+  <form method="dialog">
+    <h3 style="margin:4px 0 8px">설정</h3>
+    <label>AI 모델</label>
+    <select id="sModel">
+      <option value="gemini-3.8-flash">Gemini 3.8 Flash (Gemini 키 사용)</option>
+      <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash-Lite (Gemini 키, 가장 저렴)</option>
+      <option value="claude-opus-5-5">Claude Opus 5.5 (Claude 키, 가장 똑똑함)</option>
+      <option value="claude-haiku-5-5">Claude Haiku 5.5 (Claude 키, 저렴)</option>
+    </select>
+    <label>Gemini API 키 (Gemini 모델을 쓸 때)</label>
+    <input id="sGKey" type="password" placeholder="AIza...">
+    <label>Claude API 키 (Claude 모델을 쓸 때)</label>
+    <input id="sKey" type="password" placeholder="sk-ant-...">
+    <div class="hint">키는 이 휴대폰의 브라우저 저장소에만 저장됩니다. 키를 만든 곳에서 월 사용 한도를 꼭 걸어 두세요.</div>
+    <label>로봇 이름 (부르는 말)</label>
+    <input id="sName" placeholder="비전">
+    <label>기본 위치 (GPS를 못 쓸 때, 위도,경도)</label>
+    <input id="sLoc" placeholder="37.5665,126.9780">
+    <div class="row"><input id="sInvPan" type="checkbox"><span>좌우 방향 반대로</span></div>
+    <div class="row"><input id="sInvTilt" type="checkbox"><span>상하 방향 반대로</span></div>
+    <div class="row" style="margin-top:14px"><button value="ok">저장</button><button value="cancel" formnovalidate>닫기</button></div>
+  </form>
+</dialog>
+
+<script type="module">
+import Anthropic from "https://esm.sh/@anthropic-ai/sdk";
+import { FaceDetector, FilesetResolver } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
+
+/* ---------------- 설정 ---------------- */
+const $ = id => document.getElementById(id);
+const cfg = {
+  key:     localStorage.getItem("db_key") || "",
+  gkey:    localStorage.getItem("db_gkey") || "",
+  model:   localStorage.getItem("db_model") || "gemini-3.8-flash",
+  name:    localStorage.getItem("db_name") || "비전",
+  loc:     localStorage.getItem("db_loc") || "37.5665,126.9780",
+  invPan:  localStorage.getItem("db_invPan") === "1",
+  invTilt: localStorage.getItem("db_invTilt") === "1",
+};
+function openSettings(){
+  $("sKey").value = cfg.key; $("sGKey").value = cfg.gkey; $("sModel").value = cfg.model; $("sName").value = cfg.name;
+  $("sLoc").value = cfg.loc; $("sInvPan").checked = cfg.invPan; $("sInvTilt").checked = cfg.invTilt;
+  $("dlg").showModal();
+}
+$("dlg").addEventListener("close", () => {
+  if ($("dlg").returnValue !== "ok") return;
+  cfg.key = $("sKey").value.trim(); cfg.gkey = $("sGKey").value.trim(); localStorage.setItem("db_gkey", cfg.gkey); cfg.model = $("sModel").value; cfg.name = $("sName").value.trim() || "비전";
+  cfg.loc = $("sLoc").value.trim() || "37.5665,126.9780"; cfg.invPan = $("sInvPan").checked; cfg.invTilt = $("sInvTilt").checked;
+  localStorage.setItem("db_key", cfg.key); localStorage.setItem("db_model", cfg.model); localStorage.setItem("db_name", cfg.name);
+  localStorage.setItem("db_loc", cfg.loc); localStorage.setItem("db_invPan", cfg.invPan ? "1" : "0"); localStorage.setItem("db_invTilt", cfg.invTilt ? "1" : "0");
+  client = null; history = [];
+});
+const setStatus = t => $("status").textContent = t;
+const setCaption = t => $("caption").textContent = t;
+
+/* ---------------- 얼굴(눈·입) 그리기 ---------------- */
+const cv = $("face"), g = cv.getContext("2d");
+function resize(){ cv.width = innerWidth * devicePixelRatio; cv.height = innerHeight * devicePixelRatio; }
+addEventListener("resize", resize); resize();
+
+const EXPR = {
+  neutral:   {open:1,   tilt:0,    drop:0,    smile:0, curve:0.15, size:1},
+  happy:     {open:1,   tilt:0,    drop:0,    smile:1, curve:0.7,  size:1},
+  sad:       {open:0.85,tilt:-0.35,drop:0.28, smile:0, curve:-0.5, size:0.95},
+  angry:     {open:0.95,tilt:0.45, drop:0.32, smile:0, curve:-0.35,size:1},
+  surprised: {open:1.3, tilt:0,    drop:0,    smile:0, curve:0,    size:1.15},
+  sleepy:    {open:0.18,tilt:0,    drop:0,    smile:0, curve:0,    size:1},
+  thinking:  {open:0.9, tilt:0.1,  drop:0.15, smile:0, curve:0,    size:1},
+  listening: {open:1.1, tilt:0,    drop:0,    smile:0, curve:0.2,  size:1.05},
+};
+const face = {...EXPR.neutral, lookX:0, lookY:0, mouth:0};
+let target = {...EXPR.neutral}, lookTarget = {x:0, y:0};
+let speaking = false, blinkT = 0, nextBlink = performance.now() + 2500;
+let exprUntil = 0;
+function setExpr(name, ms = 0){
+  if (!EXPR[name]) return;
+  target = {...EXPR[name]};
+  exprUntil = ms ? performance.now() + ms : 0;
+}
+
+function drawEye(cx, cy, w, h, side){
+  const r = Math.min(w, h) * 0.35;
+  g.fillStyle = "#5ee7ff";
+  g.shadowColor = "#5ee7ff"; g.shadowBlur = w * 0.25;
+  g.beginPath(); g.roundRect(cx - w/2, cy - h/2, w, Math.max(h, 2), r); g.fill();
+  g.shadowBlur = 0;
+  g.fillStyle = "#000";
+  // 눈꺼풀(화남/슬픔): side=-1 왼쪽 눈, +1 오른쪽 눈
+  if (face.drop > 0.01 || Math.abs(face.tilt) > 0.01){
+    const inner = cy - h/2 + h * (face.drop + Math.max(0,  face.tilt) * 0.6);
+    const outer = cy - h/2 + h * (face.drop + Math.max(0, -face.tilt) * 0.6);
+    const xin = cx - side * w/2, xout = cx + side * w/2;
+    g.beginPath(); g.moveTo(xin - side*4, cy - h); g.lineTo(xout + side*4, cy - h);
+    g.lineTo(xout + side*4, outer); g.lineTo(xin - side*4, inner); g.closePath(); g.fill();
+  }
+  // 웃는 눈: 아래쪽을 가려서 ^ ^ 모양
+  if (face.smile > 0.01){
+    g.beginPath(); g.ellipse(cx, cy + h * (1.05 - 0.45 * face.smile), w * 0.75, h * 0.7, 0, 0, Math.PI * 2); g.fill();
+  }
+}
+
+function frame(now){
+  const W = cv.width, H = cv.height;
+  if (exprUntil && now > exprUntil){ exprUntil = 0; target = {...EXPR.neutral}; }
+  for (const k of ["open","tilt","drop","smile","curve","size"]) face[k] += (target[k] - face[k]) * 0.15;
+  face.lookX += (lookTarget.x - face.lookX) * 0.12;
+  face.lookY += (lookTarget.y - face.lookY) * 0.12;
+  // 깜박임
+  if (now > nextBlink){ blinkT = now; nextBlink = now + 2000 + Math.random() * 4000; }
+  const bt = (now - blinkT) / 160, blink = bt < 1 ? Math.abs(1 - 2 * bt) : 1;
+  // 말할 때 입 움직임
+  face.mouth += ((speaking ? 0.25 + 0.75 * Math.abs(Math.sin(now / 70)) * Math.random() : 0) - face.mouth) * 0.35;
+
+  g.fillStyle = "#000"; g.fillRect(0, 0, W, H);
+  const unit = Math.min(W, H * 1.6);
+  const ew = unit * 0.17 * face.size, eh = unit * 0.24 * face.size * face.open * blink;
+  const gap = unit * 0.2;
+  const cx = W/2 + face.lookX * unit * 0.06, cy = H * 0.44 + face.lookY * unit * 0.05;
+  drawEye(cx - gap, cy, ew, eh, -1);
+  drawEye(cx + gap, cy, ew, eh, +1);
+  // 입
+  const my = H * 0.44 + unit * 0.24, mw = unit * 0.11;
+  g.strokeStyle = "#5ee7ff"; g.fillStyle = "#5ee7ff"; g.lineWidth = unit * 0.012; g.lineCap = "round";
+  if (face.mouth > 0.05){
+    g.beginPath(); g.ellipse(cx, my, mw * 0.55, unit * 0.05 * face.mouth + 2, 0, 0, Math.PI * 2); g.fill();
+  } else if (target === EXPR.surprised || face.size > 1.1){
+    g.beginPath(); g.ellipse(cx, my, mw * 0.25, mw * 0.3, 0, 0, Math.PI * 2); g.stroke();
+  } else {
+    g.beginPath(); g.moveTo(cx - mw/2, my); g.quadraticCurveTo(cx, my + face.curve * unit * 0.07, cx + mw/2, my); g.stroke();
+  }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+/* ---------------- 목(ESP32) 블루투스 ---------------- */
+const SVC = "4fafc201-1fb5-459e-8fcc-c5c9c331914b";
+const CHR = "beb5483e-36e1-4688-b7f5-ea07361b26a8";
+let bleChar = null, pan = 90, tilt = 95, lastSent = "", sendBusy = false;
+const PAN_MIN = 20, PAN_MAX = 160, TILT_MIN = 60, TILT_MAX = 130;
+async function connectBle(){
+  try {
+    const dev = await navigator.bluetooth.requestDevice({ filters: [{ name: "DeskBot" }], optionalServices: [SVC] });
+    dev.addEventListener("gattserverdisconnected", () => { bleChar = null; $("btnBle").classList.remove("on"); setStatus("목 연결 끊김"); });
+    const srv = await dev.gatt.connect();
+    bleChar = await (await srv.getPrimaryService(SVC)).getCharacteristic(CHR);
+    $("btnBle").classList.add("on"); setStatus("목 연결됨");
+  } catch (e) { setStatus("블루투스 실패: " + e.message); }
+}
+async function sendNeck(){
+  if (!bleChar || sendBusy) return;
+  const msg = `${Math.round(pan)},${Math.round(tilt)}\n`;
+  if (msg === lastSent) return;
+  sendBusy = true;
+  try { await bleChar.writeValueWithoutResponse(new TextEncoder().encode(msg)); lastSent = msg; } catch {}
+  sendBusy = false;
+}
+setInterval(sendNeck, 60);
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+function moveBy(dp, dt){
+  pan  = clamp(pan  + (cfg.invPan  ? -dp : dp), PAN_MIN, PAN_MAX);
+  tilt = clamp(tilt + (cfg.invTilt ? -dt : dt), TILT_MIN, TILT_MAX);
+}
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+async function gesture(name){
+  if (name === "nod"){ for (const d of [8, -16, 8]){ moveBy(0, d); await sleep(220); } }
+  if (name === "shake"){ for (const d of [10, -20, 10]){ moveBy(d, 0); await sleep(220); } }
+  if (name === "up"){ moveBy(0, 10); await sleep(500); moveBy(0, -10); }
+  if (name === "down"){ moveBy(0, -12); }
+}
+
+/* ---------------- 카메라 얼굴 추적 ---------------- */
+let detector = null, lastFaceSeen = 0, tracking = true;
+async function startCamera(){
+  const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user", width: 320, height: 240 }, audio: false });
+  const v = $("cam"); v.srcObject = stream; await v.play();
+  const fs = await FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm");
+  detector = await FaceDetector.createFromOptions(fs, {
+    baseOptions: { modelAssetPath: "https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite" },
+    runningMode: "VIDEO",
+  });
+  setInterval(() => trackFace(v), 100);
+}
+let wasAlone = true;
+function trackFace(v){
+  if (!detector || v.readyState < 2) return;
+  const now = performance.now();
+  const res = detector.detectForVideo(v, now);
+  const faces = res.detections || [];
+  if (faces.length){
+    const b = faces.reduce((a, c) => (c.boundingBox.width > a.boundingBox.width ? c : a)).boundingBox;
+    const ex = ((b.originX + b.width / 2) / v.videoWidth) * 2 - 1;   // -1(화면 왼쪽) ~ 1
+    const ey = ((b.originY + b.height / 2) / v.videoHeight) * 2 - 1;  // -1(위) ~ 1
+    lookTarget = { x: -ex, y: ey };
+    if (tracking && !speaking){
+      if (Math.abs(ex) > 0.12) moveBy(ex * 4, 0);
+      if (Math.abs(ey) > 0.15) moveBy(0, -ey * 3);
+    }
+    if (wasAlone && now - lastFaceSeen > 30000 && !speaking){ setExpr("happy", 1500); gesture("nod"); }
+    lastFaceSeen = now; wasAlone = false;
+  } else if (now - lastFaceSeen > 4000){
+    wasAlone = true;
+    // 사람이 없으면 천천히 두리번거리다가, 1분 넘으면 졸기
+    const t = now / 1000;
+    lookTarget = { x: Math.sin(t * 0.4) * 0.6, y: 0 };
+    if (now - lastFaceSeen > 60000){ if (!exprUntil && !speaking && !listening) target = {...EXPR.sleepy}; }
+    else if (tracking && Math.random() < 0.05) moveBy((Math.random() - 0.5) * 6, 0);
+  }
+}
+
+/* ---------------- 음성 인식 / 음성 합성 ---------------- */
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+let rec = null, listening = false, alwaysListen = false, awaitingCommand = 0, busy = false;
+function makeRec(continuous){
+  const r = new SR(); r.lang = "ko-KR"; r.interimResults = true; r.continuous = continuous;
+  r.onsoundstart = () => { if (!speaking && !busy){ setExpr("listening", 2000); } };   // 소리 반응
+  r.onresult = ev => {
+    const res = ev.results[ev.results.length - 1];
+    const text = res[0].transcript.trim();
+    if (!res.isFinal){ if (!alwaysListen || awaitingCommand > performance.now()) setCaption("… " + text); return; }
+    handleHeard(text, continuous);
+  };
+  r.onend = () => { listening = false; if (alwaysListen && !speaking && !busy) setTimeout(startListening, 300); };
+  r.onerror = e => { listening = false; if (e.error !== "no-speech" && e.error !== "aborted") setStatus("음성인식 오류: " + e.error); };
+  return r;
+}
+function startListening(){
+  if (!SR){ setStatus("이 브라우저는 음성 인식을 지원하지 않아요 (안드로이드 크롬 권장)"); return; }
+  if (listening || speaking) return;
+  rec = makeRec(alwaysListen);
+  try { rec.start(); listening = true; } catch {}
+}
+function stopListening(){ try { rec && rec.abort(); } catch {} listening = false; }
+
+function handleHeard(text, wakeMode){
+  if (!wakeMode){ stopListening(); askClaude(text); return; }
+  const now = performance.now();
+  const i = text.indexOf(cfg.name);
+  if (awaitingCommand > now){ awaitingCommand = 0; askClaude(text); return; }
+  if (i < 0) return;
+  const rest = text.slice(i + cfg.name.length).replace(/^[아야,.\s]+/, "").trim();
+  if (rest.length < 2){ awaitingCommand = now + 8000; setExpr("listening", 8000); gesture("up"); say("네?"); }
+  else askClaude(rest);
+}
+
+let koVoice = null;
+function pickVoice(){ koVoice = speechSynthesis.getVoices().find(v => v.lang.startsWith("ko")) || null; }
+speechSynthesis.onvoiceschanged = pickVoice; pickVoice();
+function say(text){
+  return new Promise(resolve => {
+    stopListening();
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = "ko-KR"; if (koVoice) u.voice = koVoice; u.rate = 1.05; u.pitch = 1.1;
+    u.onstart = () => { speaking = true; };
+    u.onend = u.onerror = () => { speaking = false; resolve(); if (alwaysListen) setTimeout(startListening, 400); };
+    speechSynthesis.cancel(); speechSynthesis.speak(u);
+  });
+}
+
+/* ---------------- 일정·메모 (휴대폰에 저장) ---------------- */
+const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
+const save = (k, v) => localStorage.setItem(k, JSON.stringify(v));
+let schedule = load("db_schedule", []);   // {id,date:'YYYY-MM-DD',time:'HH:MM'|'',title,notified}
+let memos = load("db_memos", []);
+const pad = n => String(n).padStart(2, "0");
+const ymd = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const hm = d => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+
+// 일정 알림: 30초마다 확인
+setInterval(() => {
+  const now = new Date(), today = ymd(now), t = hm(now);
+  for (const e of schedule){
+    if (!e.notified && e.date === today && e.time && e.time <= t){
+      e.notified = true; save("db_schedule", schedule);
+      setExpr("surprised", 1500); gesture("up");
+      say(`알려드릴게요. ${e.time}, ${e.title} 시간이에요.`);
+      setCaption(`알림: ${e.time} ${e.title}`);
+    }
+  }
+}, 30000);
+
+/* ---------------- 날씨 (Open-Meteo, 무료·키 없음) ---------------- */
+const WMO = {0:"맑음",1:"대체로 맑음",2:"구름 조금",3:"흐림",45:"안개",48:"안개",51:"약한 이슬비",53:"이슬비",55:"강한 이슬비",
+  61:"약한 비",63:"비",65:"강한 비",66:"어는 비",67:"어는 비",71:"약한 눈",73:"눈",75:"강한 눈",77:"싸락눈",80:"소나기",81:"소나기",82:"강한 소나기",
+  85:"눈 소나기",86:"강한 눈 소나기",95:"뇌우",96:"우박 동반 뇌우",99:"우박 동반 뇌우"};
+function getPosition(){
+  return new Promise(resolve => {
+    const fallback = () => { const [la, lo] = cfg.loc.split(",").map(Number); resolve({ lat: la, lon: lo }); };
+    if (!navigator.geolocation) return fallback();
+    navigator.geolocation.getCurrentPosition(p => resolve({ lat: p.coords.latitude, lon: p.coords.longitude }), fallback, { timeout: 5000, maximumAge: 3600000 });
+  });
+}
+async function getWeather(){
+  const { lat, lon } = await getPosition();
+  const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}` +
+    `&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m` +
+    `&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=auto&forecast_days=3`;
+  const j = await (await fetch(url)).json();
+  return {
+    now: { 기온: j.current.temperature_2m, 체감: j.current.apparent_temperature, 습도: j.current.relative_humidity_2m,
+           하늘: WMO[j.current.weather_code] ?? j.current.weather_code, 풍속_kmh: j.current.wind_speed_10m },
+    days: j.daily.time.map((d, i) => ({ 날짜: d, 하늘: WMO[j.daily.weather_code[i]] ?? j.daily.weather_code[i],
+      최고: j.daily.temperature_2m_max[i], 최저: j.daily.temperature_2m_min[i], 강수확률: j.daily.precipitation_probability_max[i] })),
+  };
+}
+
+/* ---------------- Claude 대화 ---------------- */
+const tools = [
+  { name: "get_weather", description: "사용자가 있는 곳의 현재 날씨와 오늘부터 3일간 예보를 가져온다. 날씨, 기온, 비, 우산, 옷차림 질문에 사용.",
+    input_schema: { type: "object", properties: {} } },
+  { name: "list_schedule", description: "저장된 일정 목록을 가져온다.", input_schema: { type: "object", properties: {} } },
+  { name: "add_schedule", description: "일정을 추가한다. 시간이 있으면 그 시각에 로봇이 소리로 알려준다.",
+    input_schema: { type: "object", properties: {
+      date: { type: "string", description: "YYYY-MM-DD" },
+      time: { type: "string", description: "HH:MM (24시간). 시간이 없으면 빈 문자열" },
+      title: { type: "string" } }, required: ["date", "time", "title"] } },
+  { name: "remove_schedule", description: "id로 일정을 지운다.",
+    input_schema: { type: "object", properties: { id: { type: "string" } }, required: ["id"] } },
+  { name: "remember", description: "사용자에 대해 오래 기억할 사실을 저장한다 (이름, 취향 등).",
+    input_schema: { type: "object", properties: { fact: { type: "string" } }, required: ["fact"] } },
+];
+async function runTool(name, input){
+  try {
+    if (name === "get_weather") return await getWeather();
+    if (name === "list_schedule") return schedule.map(({ id, date, time, title }) => ({ id, date, time, title }));
+    if (name === "add_schedule"){
+      const e = { id: Date.now().toString(36), date: input.date, time: input.time || "", title: input.title, notified: false };
+      schedule.push(e); schedule.sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time)); save("db_schedule", schedule);
+      return { ok: true, id: e.id };
+    }
+    if (name === "remove_schedule"){ schedule = schedule.filter(e => e.id !== input.id); save("db_schedule", schedule); return { ok: true }; }
+    if (name === "remember"){ memos.push(input.fact); memos = memos.slice(-30); save("db_memos", memos); return { ok: true }; }
+    return { error: "unknown tool" };
+  } catch (e) { return { error: String(e.message || e) }; }
+}
+function systemPrompt(){
+  return `너는 책상 위에 사는 작은 AI 로봇 "${cfg.name}"이다. 휴대폰 화면이 얼굴이고, 목을 좌우·상하로 움직일 수 있다.
+사용자와 한국어로 친구처럼 자연스럽게 대화한다. 답은 소리로 읽히므로 1~3문장으로 짧게, 목록·기호·이모지 없이 말하듯 쓴다.
+날씨·일정은 도구로 확인하고 추측하지 않는다. 모르는 것은 모른다고 말한다.
+답의 맨 앞에 표정 하나를 대괄호로 붙인다: [neutral] [happy] [sad] [angry] [surprised] [thinking]. 고개 동작이 어울리면 표정 뒤에 [nod] 또는 [shake]를 붙인다.
+사용자에 대해 기억하고 있는 것: ${memos.length ? memos.join(" / ") : "아직 없음"}`;
+}
+let client = null, history = [], lastTalk = 0, lastWasGemini = false;
+async function askClaude(text){
+  if (!text || busy) return;
+  const gemini = cfg.model.startsWith("gemini");
+  if (gemini ? !cfg.gkey : !cfg.key){ setCaption(`설정에서 ${gemini ? "Gemini" : "Claude"} API 키를 넣어 주세요.`); openSettings(); return; }
+  busy = true; stopListening();
+  setCaption("나: " + text); setExpr("thinking"); lookTarget = { x: 0.5, y: -0.6 };
+  // 10분 넘게 쉬었거나 너무 길어지면 새 대화로 시작
+  if (Date.now() - lastTalk > 10 * 60 * 1000 || history.length > 40 || gemini !== lastWasGemini) history = [];
+  lastTalk = Date.now(); lastWasGemini = gemini;
+  const now = new Date();
+  const stamped = `[지금: ${ymd(now)} ${hm(now)} ${"일월화수목금토"[now.getDay()]}요일] ${text}`;
+  try {
+    let reply = gemini ? await replyGemini(stamped) : await replyClaude(stamped);
+    let expr = "neutral", gest = null, m;
+    while ((m = reply.match(/^\s*\[(\w+)\]/))){
+      const tag = m[1];
+      if (EXPR[tag]) expr = tag; else if (tag === "nod" || tag === "shake") gest = tag;
+      reply = reply.slice(m[0].length);
+    }
+    reply = reply.trim();
+    setExpr(expr, 6000); lookTarget = { x: 0, y: 0 }; if (gest) gesture(gest);
+    setCaption(reply);
+    busy = false;
+    await say(reply);
+  } catch (e) {
+    busy = false; history = [];
+    setExpr("sad", 3000);
+    const msg = (e?.status === 401 || e?.status === 403 || e?.status === 400) ? "API 키나 설정을 확인해 주세요." : e?.status === 429 ? "요청이 많아서 잠깐 쉬어야 해요." : "연결에 문제가 생겼어요.";
+    setCaption(msg + " (" + (e?.message || e) + ")"); say(msg);
+  }
+}
+
+// Gemini (Google) 로 대답 받기: generateContent REST
+async function replyGemini(text){
+  history.push({ role: "user", parts: [{ text }] });
+  const decls = tools.map(t => Object.keys(t.input_schema.properties).length
+    ? { name: t.name, description: t.description, parameters: t.input_schema }
+    : { name: t.name, description: t.description });
+  for (let step = 0; step < 5; step++){
+    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${cfg.model}:generateContent`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-goog-api-key": cfg.gkey },
+      body: JSON.stringify({ systemInstruction: { parts: [{ text: systemPrompt() }] }, contents: history,
+                             tools: [{ functionDeclarations: decls }] }),
+    });
+    const j = await r.json();
+    if (!r.ok){ const err = new Error(j?.error?.message || r.statusText); err.status = r.status; throw err; }
+    const content = j.candidates?.[0]?.content;
+    if (!content?.parts){ return "[sad] 그건 대답하기 어려워요."; }
+    history.push(content);                       // 모델이 준 그대로 다시 보냄 (생각 서명 유지)
+    const calls = content.parts.filter(p => p.functionCall);
+    if (!calls.length) return content.parts.filter(p => p.text && !p.thought).map(p => p.text).join(" ").trim() || "[neutral] 음, 다시 말해 줄래요?";
+    const parts = [];
+    for (const c of calls) parts.push({ functionResponse: { ...(c.functionCall.id ? { id: c.functionCall.id } : {}), name: c.functionCall.name, response: { result: await runTool(c.functionCall.name, c.functionCall.args || {}) } } });
+    history.push({ role: "user", parts });
+  }
+  return "[thinking] 생각이 너무 길어졌어요. 다시 물어봐 줄래요?";
+}
+
+// Claude (Anthropic) 로 대답 받기
+async function replyClaude(text){
+  if (!client) client = new Anthropic({ apiKey: cfg.key, dangerouslyAllowBrowser: true });
+  history.push({ role: "user", content: text });
+  {
+    let res;
+    for (let step = 0; step < 5; step++){
+      const params = { model: cfg.model, max_tokens: 2000, system: systemPrompt(), tools, messages: history,
+                       output_config: { effort: "low" } };
+      if (cfg.model.startsWith("claude-opus")){ params.betas = ["server-side-fallback-2026-07-01"]; params.fallbacks = "default"; }
+      res = await client.beta.messages.create(params);
+      history.push({ role: "assistant", content: res.content });
+      if (res.stop_reason !== "tool_use") break;
+      const results = [];
+      for (const b of res.content) if (b.type === "tool_use")
+        results.push({ type: "tool_result", tool_use_id: b.id, content: JSON.stringify(await runTool(b.name, b.input)) });
+      history.push({ role: "user", content: results });
+    }
+    return res.stop_reason === "refusal" ? "[sad] 그건 도와드리기 어려워요."
+         : res.content.filter(b => b.type === "text").map(b => b.text).join(" ").trim() || "[neutral] 음, 다시 말해 줄래요?";
+  }
+}
+
+/* ---------------- 버튼 ---------------- */
+let hideTimer;
+function showBar(){ $("bar").classList.remove("hide"); clearTimeout(hideTimer); hideTimer = setTimeout(() => $("bar").classList.add("hide"), 8000); }
+cv.addEventListener("click", () => { showBar(); });
+$("btnSettings").onclick = openSettings;
+$("btnBle").onclick = connectBle;
+$("btnTalk").onclick = () => { alwaysListen = false; $("btnAlways").classList.remove("on"); stopListening(); setExpr("listening", 6000); startListening(); };
+$("btnAlways").onclick = () => {
+  alwaysListen = !alwaysListen; $("btnAlways").classList.toggle("on", alwaysListen);
+  stopListening(); if (alwaysListen){ setCaption(`"${cfg.name}아" 하고 불러 주세요.`); startListening(); }
+};
+$("btnStart").onclick = async () => {
+  // 아이폰은 버튼을 누른 그 순간에 한 번 말해야 이후에도 소리가 나므로 인사를 먼저 한다
+  say("안녕하세요!"); setExpr("happy", 2000); gesture("nod");
+  $("btnStart").classList.add("on");
+  try { if (document.documentElement.requestFullscreen) await document.documentElement.requestFullscreen(); } catch {}
+  try { await navigator.wakeLock.request("screen"); } catch {}
+  try { await startCamera(); setStatus("카메라 켜짐"); } catch (e) { setStatus("카메라 없이 동작 중: " + e.message); }
+};
+// 블루투스를 못 쓰는 기기(아이폰 등)에서는 '목 연결' 버튼을 숨기고 화면·대화만 쓴다
+if (!navigator.bluetooth) $("btnBle").style.display = "none";
+document.addEventListener("visibilitychange", async () => { if (!document.hidden){ try { await navigator.wakeLock.request("screen"); } catch {} } });
+showBar();
+if (!cfg.key && !cfg.gkey) setCaption("화면을 누르고 설정에서 API 키를 먼저 넣어 주세요.");
+setStatus("준비됨");
+</script>
+</body>
+</html>
